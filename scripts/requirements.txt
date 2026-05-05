@@ -1,4 +1,0 @@
-pymongo>=4.6
-faker>=24.0
-python-dotenv>=1.0
-voyageai>=0.3

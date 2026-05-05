@@ -1,25 +1,31 @@
 # SampleStore Incident & Readiness Agent
 
-An educational, end-to-end sample showing how to build a real-time AI agent on top of a MongoDB Operational Data Layer (ODL) using LangGraph.
+A real-time AI agent built on a MongoDB Operational Data Layer (ODL) using LangGraph. Includes a Streamlit UI with a live health dashboard and chat interface.
 
-## How to Run This Demo
+## Prerequisites
 
-### Step 0: Setup & Seed Data
+- Python 3.9+
+- A MongoDB Atlas cluster (connection string ready)
+- A Voyage AI API key (for vector embeddings)
 
-#### 1. Create a virtual environment
+---
+
+## Step 0: Setup & Seed Data
+
+### 1. Create a virtual environment
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 ```
 
-#### 2. Install dependencies
+### 2. Install dependencies
 
 ```bash
-pip install -r scripts/requirements.txt
+pip install -r requirements.txt
 ```
 
-#### 3. Configure environment
+### 3. Configure environment
 
 Create a `.env` file in the project root:
 
@@ -29,62 +35,43 @@ DATABASE_NAME=samplestore
 VOYAGE_API_KEY=<your-voyage-ai-api-key>
 ```
 
-- `DATABASE_NAME` defaults to `samplestore` if not set.
-- `VOYAGE_API_KEY` is needed to generate vector embeddings for the `ops_knowledge` collection. Get one from Atlas UI: **AI Models → Model API Keys → Create model API key** (the Python client auto-routes to `ai.mongodb.com` based on the key format).
-
-#### 4. Seed the database
+### 4. Seed the database
 
 ```bash
 python scripts/seed_data.py
 ```
 
-This will:
-- Drop and recreate all ODL collections (clean slate)
-- Generate realistic fake data using [Faker](https://faker.readthedocs.io/)
-- Generate vector embeddings for `ops_knowledge` via Voyage AI
-- Create indexes (including Atlas Vector Search index) for common query patterns
+This generates realistic fake data across all ODL collections (stores, terminals, transactions, incidents, etc.) and creates the necessary indexes.
 
-**Collections seeded:**
+### 5. Start the stream simulator
 
-| Collection | ~Volume | Description |
-|---|---|---|
-| `stores` | 12 | Retail store master data (Indonesian cities) |
-| `terminals` | 36–96 | Payment terminals per store |
-| `transactions` | 720–5,760 | Recent transactions in IDR (last 7 days) |
-| `device_events` | 1,080–7,680 | Terminal telemetry (last 48h, time-series) |
-| `incidents` | 25 | Service incidents from monitoring tools |
-| `deployments` | 10 | Firmware/config deployments with rollout strategy |
-| `health_snapshots` | 144 | Aggregated store health (last 1h, every 1 min) |
-| `ops_knowledge` | 12 | Runbooks, known issues, FAQs with vector embeddings |
-
-The script is idempotent — safe to re-run whenever you want fresh data.
-
-To adjust data volume, edit the constants at the top of `scripts/seed_data.py`.
-
-#### 5. Start the stream simulator
-
-Run in a separate terminal to simulate live operational data:
+In a separate terminal:
 
 ```bash
-# Mode: normal (all transactions healthy)
+source .venv/bin/activate
 python scripts/simulate_stream.py --mode normal
-
-# Mode: degraded (3% of transactions will fail/timeout)
-python scripts/simulate_stream.py --mode degraded
 ```
 
-Defaults to `normal` if no mode is specified.
+Use `--mode degraded` to simulate payment gateway failures. Runs indefinitely (Ctrl+C to stop).
 
-This runs **indefinitely** (Ctrl+C to stop) and simulates:
+---
 
-| Worker | Interval | What it does |
-|---|---|---|
-| Transactions | Every 2–8 seconds | Inserts random payment transactions |
-| Heartbeats | Every 1 minute | Inserts heartbeat + anomaly events, updates terminal statuses |
-| Health snapshots | Every 1 minute | Recalculates and inserts health status per store |
+## Step 1: Build Simple Agent
 
-**Modes:**
-- `normal` — Transactions follow standard distribution (~96% approved, ~4% failure)
-- `degraded` — Additional 10% of transactions forced to `timeout` or `declined`, simulating a payment gateway issue
+A minimal Streamlit app with a placeholder chat agent and a live health dashboard reading directly from the ODL.
 
-Run this in a separate terminal while demoing the agent so the data stays fresh and realistic.
+### Run it
+
+```bash
+streamlit run frontend/app.py
+```
+
+Open the URL shown in your terminal (usually http://localhost:8501).
+
+### What you get
+
+- **Left column** — Chat interface with a placeholder agent response. Will be replaced with a real LangGraph agent in the next step.
+- **Right column** — Live Health Panel:
+  - Global metrics (unhealthy stores, revenue at risk, open incidents)
+  - Store health table sorted by severity
+  - Store drill-down with success rate chart, response time chart, and recent transactions

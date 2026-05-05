@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    ".kiro/steering/product.md",
+    ".kiro/steering/structure.md",
+    ".kiro/steering/tech.md"
+  ],
+  "mcp": {
+    "MongoDB": {
+      "type": "local",
+      "command": [ 
+        "npx", "-y", "mongodb-mcp-server@latest", "--readOnly"
+      ],
+      "environment": {
+        "MDB_MCP_CONNECTION_STRING": "${MDB_MCP_CONNECTION_STRING}"
+      }
+    }
+  }
+}
