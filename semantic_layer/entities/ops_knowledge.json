@@ -1,0 +1,36 @@
+{
+  "type": "entity",
+  "id": "ops_knowledge",
+  "name": "Ops Knowledge Base",
+  "description": "Curated operational knowledge: runbooks, known issues, and FAQs. Searchable via Atlas Vector Search on content_embedding field. Used by the agent to provide troubleshooting guidance.",
+  "tags": ["knowledge", "runbook", "kb", "faq", "known_issue", "troubleshooting", "how_to", "error_code", "guide"],
+  "database": "samplestore",
+  "collection": "ops_knowledge",
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique article ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "type", "type": "string", "enum": ["runbook", "known_issue", "faq"], "description": "Category of knowledge article", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "title", "type": "string", "searchable": true, "description": "Article title", "filter_ops": ["$eq", "$regex"]},
+    {"field": "service", "type": "string", "enum": ["terminal_management", "payment_gateway", "security", "operations", "monitoring"], "description": "Service domain this article relates to", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "error_codes", "type": "array<string>", "description": "Error codes this article addresses (e.g. P001, TERM_OFFLINE)", "filter_ops": ["$in", "$all"]},
+    {"field": "content", "type": "string", "searchable": true, "description": "Full article content with steps and guidance", "filter_ops": []},
+    {"field": "content_embedding", "type": "vector", "dimensions": 1024, "description": "Voyage-4-large embedding of content field", "filter_ops": []},
+    {"field": "severity", "type": "string", "enum": ["critical", "high", "medium", "low"], "description": "Severity of the issue this article addresses", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "affected_models", "type": "array<string>", "nullable": true, "description": "Terminal models affected (for known_issue type)", "filter_ops": ["$in", "$all"]},
+    {"field": "tags", "type": "array<string>", "description": "Free-form tags for categorization", "filter_ops": ["$in", "$all"]}
+  ],
+  "measures": [],
+  "vector_search": {
+    "index_name": "ops_knowledge_vector",
+    "embedding_field": "content_embedding",
+    "num_dimensions": 1024,
+    "similarity": "cosine",
+    "embedding_model": "voyage-4-large",
+    "filter_fields": ["type", "service", "severity"]
+  },
+  "relationships": [],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "Knowledge base is open to all authenticated users"
+  }
+}

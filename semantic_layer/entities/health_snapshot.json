@@ -1,0 +1,73 @@
+{
+  "type": "entity",
+  "id": "health_snapshot",
+  "name": "Health Snapshot",
+  "description": "Per-store, per-minute aggregated health record. Derived from terminal statuses and transaction success rates. 48-hour TTL. Primary source for determining if a store is healthy, degraded, or critical.",
+  "tags": ["health", "snapshot", "store_health", "monitoring", "status", "uptime", "availability"],
+  "database": "samplestore",
+  "collection": "health_snapshots",
+  "time_field": "timestamp",
+  "retention_days": 2,
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique snapshot ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_id", "type": "objectId", "ref": "store._id", "description": "Store this snapshot belongs to", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_name", "type": "string", "denormalized": true, "description": "Denormalized store name", "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "region", "type": "string", "denormalized": true, "description": "Denormalized store region", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "health_status", "type": "string", "enum": ["healthy", "degraded", "critical"], "description": "Computed health status based on terminal online ratio", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "timestamp", "type": "datetime", "description": "When this snapshot was taken", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]}
+  ],
+  "measures": [
+    {
+      "id": "terminals_total",
+      "field": "terminals_total",
+      "type": "number",
+      "description": "Total terminals at the store",
+      "aggregations": ["sum", "avg", "max"]
+    },
+    {
+      "id": "terminals_online",
+      "field": "terminals_online",
+      "type": "number",
+      "description": "Terminals currently online",
+      "aggregations": ["sum", "avg", "min"]
+    },
+    {
+      "id": "terminals_degraded",
+      "field": "terminals_degraded",
+      "type": "number",
+      "description": "Terminals in degraded state",
+      "aggregations": ["sum", "avg"]
+    },
+    {
+      "id": "terminals_offline",
+      "field": "terminals_offline",
+      "type": "number",
+      "description": "Terminals currently offline",
+      "aggregations": ["sum", "avg", "max"]
+    },
+    {
+      "id": "avg_transaction_success_rate",
+      "field": "avg_transaction_success_rate",
+      "type": "number",
+      "unit": "0_to_1",
+      "description": "Average transaction approval rate (0.0 to 1.0)",
+      "aggregations": ["avg", "min"]
+    },
+    {
+      "id": "avg_response_time_ms",
+      "field": "avg_response_time_ms",
+      "type": "number",
+      "unit": "milliseconds",
+      "description": "Average payment response time in ms",
+      "aggregations": ["avg", "max", "min"]
+    }
+  ],
+  "relationships": [
+    {"target": "store", "local_key": "store_id", "foreign_key": "_id", "cardinality": "N:1"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "Health data is operational, no sensitive content"
+  }
+}

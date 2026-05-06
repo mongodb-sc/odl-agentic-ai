@@ -1,0 +1,62 @@
+{
+  "type": "entity",
+  "id": "incident",
+  "name": "Incident",
+  "description": "Operational incidents affecting one or more stores/terminals. Lifecycle: open → acknowledged → investigating → resolved → closed. Sourced from PagerDuty, ServiceNow, Datadog, or internal monitors.",
+  "tags": ["incident", "outage", "alert", "ticket", "issue", "insiden", "problem", "downtime"],
+  "database": "samplestore",
+  "collection": "incidents",
+  "time_field": "created_at",
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique incident ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "title", "type": "string", "searchable": true, "description": "Human-readable incident title", "filter_ops": ["$eq", "$regex"]},
+    {"field": "incident_type", "type": "string", "enum": ["payment_gateway_timeout", "terminal_offline_cluster", "high_decline_rate", "network_degradation", "firmware_crash_loop", "pci_compliance_alert", "settlement_delay", "card_reader_malfunction"], "description": "Categorized incident type", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "severity", "type": "string", "enum": ["critical", "high", "medium", "low"], "description": "Incident severity", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "status", "type": "string", "enum": ["open", "acknowledged", "investigating", "resolved", "closed"], "description": "Current lifecycle status", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "source", "type": "string", "enum": ["pagerduty", "servicenow", "datadog", "internal_monitor"], "description": "System that created the incident", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "affected_store_ids", "type": "array<objectId>", "ref": "store._id", "description": "Stores impacted by this incident", "filter_ops": ["$in", "$all", "$size"]},
+    {"field": "affected_terminal_ids", "type": "array<objectId>", "ref": "terminal._id", "description": "Terminals impacted by this incident", "filter_ops": ["$in", "$all", "$size"]},
+    {"field": "affected_stores_summary", "type": "array<object>", "description": "Denormalized [{store_id, store_name, region}] for fast reads without joins", "filter_ops": []},
+    {"field": "description", "type": "string", "searchable": true, "description": "Free-text incident description", "filter_ops": ["$regex"]},
+    {"field": "created_at", "type": "datetime", "description": "When the incident was created", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]},
+    {"field": "acknowledged_at", "type": "datetime", "nullable": true, "description": "When someone acknowledged the incident", "filter_ops": ["$gte", "$lte", "$gt", "$lt", "$eq"]},
+    {"field": "resolved_at", "type": "datetime", "nullable": true, "description": "When the incident was resolved", "filter_ops": ["$gte", "$lte", "$gt", "$lt", "$eq"]}
+  ],
+  "measures": [
+    {
+      "id": "count",
+      "type": "number",
+      "description": "Number of incidents",
+      "aggregations": ["count"]
+    },
+    {
+      "id": "mttr_minutes",
+      "type": "number",
+      "unit": "minutes",
+      "description": "Mean time to resolve",
+      "formula": {"expression": "avg(dateDiff(resolved_at, created_at, 'minute'))", "requires": ["resolved_at"]}
+    },
+    {
+      "id": "mtta_minutes",
+      "type": "number",
+      "unit": "minutes",
+      "description": "Mean time to acknowledge",
+      "formula": {"expression": "avg(dateDiff(acknowledged_at, created_at, 'minute'))", "requires": ["acknowledged_at"]}
+    },
+    {
+      "id": "affected_store_count",
+      "type": "number",
+      "description": "Number of stores affected per incident",
+      "formula": {"expression": "size(affected_store_ids)"}
+    }
+  ],
+  "relationships": [
+    {"target": "store", "local_key": "affected_store_ids", "foreign_key": "_id", "cardinality": "N:N", "join_type": "array_lookup"},
+    {"target": "terminal", "local_key": "affected_terminal_ids", "foreign_key": "_id", "cardinality": "N:N", "join_type": "array_lookup"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "Incident data is visible to all ops team members"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "type": "view",
+  "id": "revenue_at_risk",
+  "name": "Revenue at Risk",
+  "description": "Estimates revenue exposure from currently unhealthy stores. Cross-references health_snapshots (to identify degraded/critical stores) with transactions (to sum amounts from those stores within a time window).",
+  "tags": ["revenue", "risk", "financial", "exposure", "impact", "money", "income"],
+  "sample_questions": [
+    "How much revenue is at risk right now?",
+    "What's the financial exposure from degraded stores?",
+    "Revenue impact of current incidents",
+    "How much income is currently at risk?",
+    "Total revenue at risk by region",
+    "Which unhealthy store has the most revenue exposure?"
+  ],
+  "entity": "transaction",
+  "operations": ["total", "by_store", "by_region"],
+  "dimensions_allowed": ["store_id", "store_name", "store_region"],
+  "measures_allowed": ["amount", "count"],
+  "filters": {
+    "allowed": ["store_region", "store_name"]
+  },
+  "time_constraints": {
+    "strategy": "window",
+    "default_window": "PT1H",
+    "max_window": "PT24H",
+    "required": true
+  },
+  "limits": {"default": 50, "max": 100},
+  "allowed_stages": ["$match", "$group", "$sort", "$project", "$limit", "$lookup"],
+  "collections_allowed": ["transactions", "health_snapshots"],
+  "composite_queries": [
+    {"step": "find_unhealthy_stores", "collection": "health_snapshots", "description": "Get latest snapshot per store, filter for degraded/critical, return store_ids"},
+    {"step": "sum_revenue", "collection": "transactions", "description": "Sum transaction amounts from unhealthy store_ids within time window"}
+  ],
+  "access": {
+    "default": "allow",
+    "notes": "Revenue figures are aggregated, not individual transaction details"
+  }
+}

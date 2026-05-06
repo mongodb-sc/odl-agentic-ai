@@ -1,0 +1,62 @@
+{
+  "type": "entity",
+  "id": "transaction",
+  "name": "Transaction",
+  "description": "A single payment attempt on a terminal. High-volume collection with 30-day TTL. Contains amount, payment method, and approval status.",
+  "tags": ["transaction", "txn", "payment", "sale", "transaksi", "pembayaran", "revenue"],
+  "database": "samplestore",
+  "collection": "transactions",
+  "time_field": "timestamp",
+  "retention_days": 30,
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique transaction ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "terminal_id", "type": "objectId", "ref": "terminal._id", "description": "Terminal that processed this transaction", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_id", "type": "objectId", "ref": "store._id", "description": "Store where transaction occurred", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_name", "type": "string", "denormalized": true, "description": "Denormalized store name", "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "store_region", "type": "string", "denormalized": true, "description": "Denormalized store region", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "terminal_model", "type": "string", "denormalized": true, "description": "Denormalized terminal model", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "currency", "type": "string", "default": "IDR", "description": "Currency code", "filter_ops": ["$eq"]},
+    {"field": "payment_method", "type": "string", "enum": ["credit_card", "debit_card", "mobile_wallet", "cash", "qris", "gift_card"], "description": "Payment instrument used", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "status", "type": "string", "enum": ["approved", "declined", "timeout", "pending", "refunded"], "description": "Transaction outcome", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "reference_id", "type": "string", "description": "External gateway reference ID", "filter_ops": ["$eq"]},
+    {"field": "timestamp", "type": "datetime", "description": "When the transaction occurred", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]}
+  ],
+  "measures": [
+    {
+      "id": "amount",
+      "field": "amount",
+      "type": "number",
+      "unit": "IDR",
+      "description": "Transaction amount in Indonesian Rupiah",
+      "aggregations": ["sum", "avg", "min", "max"]
+    },
+    {
+      "id": "count",
+      "type": "number",
+      "description": "Total number of transactions",
+      "aggregations": ["count"]
+    },
+    {
+      "id": "success_rate",
+      "type": "number",
+      "description": "Ratio of approved transactions to total (0.0 to 1.0)",
+      "formula": {"numerator_filter": {"status": "approved"}, "denominator": "count_all"}
+    },
+    {
+      "id": "decline_rate",
+      "type": "number",
+      "description": "Ratio of failed (declined + timeout) to total (0.0 to 1.0)",
+      "formula": {"numerator_filter": {"status": {"$in": ["declined", "timeout"]}}, "denominator": "count_all"}
+    }
+  ],
+  "relationships": [
+    {"target": "store", "local_key": "store_id", "foreign_key": "_id", "cardinality": "N:1"},
+    {"target": "terminal", "local_key": "terminal_id", "foreign_key": "_id", "cardinality": "N:1"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": ["reference_id"],
+    "restricted_fields_reason": "PCI-sensitive external reference; only accessible to compliance role",
+    "notes": "Aggregated metrics are open. Individual reference_id requires elevated access."
+  }
+}

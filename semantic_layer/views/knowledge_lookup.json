@@ -1,0 +1,40 @@
+{
+  "type": "view",
+  "id": "knowledge_lookup",
+  "name": "Knowledge Lookup",
+  "description": "Searches the ops knowledge base (runbooks, known issues, FAQs) using Atlas Vector Search. Returns relevant operational guidance for troubleshooting problems, handling error codes, or understanding procedures.",
+  "tags": ["knowledge", "runbook", "faq", "known_issue", "troubleshooting", "how_to", "error_code", "guide", "procedure"],
+  "sample_questions": [
+    "What do I do if a terminal won't come back online?",
+    "How do I handle error P001?",
+    "Is there a known issue with Ingenico WiFi?",
+    "What's the runbook for high decline rate?",
+    "How to fix a crashed terminal?",
+    "When should I escalate to Level 2?",
+    "What causes settlement delays on weekends?",
+    "How is store health score calculated?"
+  ],
+  "entity": "ops_knowledge",
+  "operations": ["search", "lookup_by_error_code", "lookup_by_service", "lookup_by_type"],
+  "dimensions_allowed": ["_id", "type", "title", "service", "error_codes", "content", "severity", "affected_models", "tags"],
+  "measures_allowed": [],
+  "filters": {
+    "allowed": ["type", "service", "severity", "error_codes", "tags"]
+  },
+  "time_constraints": {
+    "strategy": "none"
+  },
+  "limits": {"default": 5, "max": 10},
+  "vector_search_config": {
+    "index": "ops_knowledge_vector",
+    "path": "content_embedding",
+    "model": "voyage-4-large",
+    "input_required": "query_text",
+    "description": "User's question is embedded via voyage-4-large and matched against content_embedding using cosine similarity"
+  },
+  "allowed_stages": ["$vectorSearch", "$project", "$limit", "$match"],
+  "collections_allowed": ["ops_knowledge"],
+  "access": {
+    "default": "allow"
+  }
+}

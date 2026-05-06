@@ -43,7 +43,15 @@ python scripts/seed_data.py
 
 This generates realistic fake data across all ODL collections (stores, terminals, transactions, incidents, etc.) and creates the necessary indexes.
 
-### 5. Start the stream simulator
+### 5. Load the semantic layer
+
+```bash
+python scripts/load_semantic_layer.py
+```
+
+Loads entity and view definitions from `semantic_layer/` into the `semantic_registry` collection with vector embeddings for semantic search. The agent uses this to match user questions to the right query contract.
+
+### 6. Start the stream simulator
 
 In a separate terminal:
 

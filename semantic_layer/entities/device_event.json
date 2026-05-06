@@ -1,0 +1,46 @@
+{
+  "type": "entity",
+  "id": "device_event",
+  "name": "Device Event",
+  "description": "Time-series telemetry from terminals. Every minute each terminal sends a heartbeat; anomaly events (cpu_high, connectivity_lost, etc.) are emitted alongside heartbeats when detected. 7-day TTL.",
+  "tags": ["device_event", "heartbeat", "telemetry", "anomaly", "event", "connectivity", "thermal", "firmware_crash"],
+  "database": "samplestore",
+  "collection": "device_events",
+  "time_field": "timestamp",
+  "is_timeseries": true,
+  "meta_field": "terminal_id",
+  "granularity": "minutes",
+  "retention_days": 7,
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique event ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "terminal_id", "type": "objectId", "ref": "terminal._id", "description": "Terminal that emitted this event", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_id", "type": "objectId", "ref": "store._id", "description": "Store the terminal belongs to", "filter_ops": ["$eq", "$in"]},
+    {"field": "event_type", "type": "string", "enum": ["heartbeat", "cpu_high", "memory_warning", "connectivity_lost", "connectivity_restored", "firmware_crash", "thermal_warning", "battery_low", "reboot", "paper_low"], "description": "Type of device event", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "severity", "type": "string", "enum": ["info", "warning", "error", "critical"], "description": "Event severity level", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "metadata", "type": "object", "description": "Event-specific payload. Keys vary by event_type: cpu_percent, memory_used_mb, temp_celsius, battery_percent, interface, uptime_seconds", "filter_ops": []},
+    {"field": "timestamp", "type": "datetime", "description": "When the event was emitted", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]}
+  ],
+  "measures": [
+    {
+      "id": "event_count",
+      "type": "number",
+      "description": "Total events in window",
+      "aggregations": ["count"]
+    },
+    {
+      "id": "anomaly_count",
+      "type": "number",
+      "description": "Non-heartbeat events (anomalies only)",
+      "formula": {"count_filter": {"event_type": {"$ne": "heartbeat"}}}
+    }
+  ],
+  "relationships": [
+    {"target": "terminal", "local_key": "terminal_id", "foreign_key": "_id", "cardinality": "N:1"},
+    {"target": "store", "local_key": "store_id", "foreign_key": "_id", "cardinality": "N:1"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "Device telemetry is operational data, no PII"
+  }
+}

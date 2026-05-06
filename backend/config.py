@@ -19,6 +19,7 @@ DATABASE_NAME = os.getenv("DATABASE_NAME", "samplestore")
 LLM_GW_API_KEY = os.getenv("LLM_GW_API_KEY")
 LLM_GW_BASE_URL = os.getenv("LLM_GW_BASE_URL")
 LLM_MODEL = "claude-sonnet-4-6"
+LLM_MODEL_LIGHT = "claude-haiku-4-5"
 
 if not MONGODB_URI:
     raise RuntimeError("MONGODB_URI not set. Create a .env file or export the variable.")

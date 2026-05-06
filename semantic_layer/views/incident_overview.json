@@ -1,0 +1,41 @@
+{
+  "type": "view",
+  "id": "incident_overview",
+  "name": "Incident Overview",
+  "description": "Lists and filters operational incidents. By default shows open/active incidents (status in open, acknowledged, investigating) sorted by severity. Can also show historical incidents within a time window.",
+  "tags": ["incident", "outage", "alert", "open", "active", "critical", "incident", "problem"],
+  "sample_questions": [
+    "Any open incidents?",
+    "What is on fire right now?",
+    "List critical incidents",
+    "Show me incidents from the last 24 hours",
+    "How many open incidents are there?",
+    "Show me all high severity incidents",
+    "Incidents by source"
+  ],
+  "entity": "incident",
+  "operations": ["list_open", "list_all", "count_by_severity", "count_by_type", "count_by_source", "count_by_status"],
+  "dimensions_allowed": [
+    "_id", "title", "incident_type", "severity", "status", "source",
+    "affected_store_ids", "affected_stores_summary", "description",
+    "created_at", "acknowledged_at", "resolved_at"
+  ],
+  "measures_allowed": ["count", "mttr_minutes", "mtta_minutes", "affected_store_count"],
+  "filters": {
+    "allowed": ["status", "severity", "incident_type", "source", "affected_store_ids"],
+    "default": {"status": {"$in": ["open", "acknowledged", "investigating"]}}
+  },
+  "time_constraints": {
+    "strategy": "optional_window",
+    "default_window": null,
+    "max_window": "P30D",
+    "time_field": "created_at"
+  },
+  "limits": {"default": 50, "max": 100},
+  "sort": {"field": "severity", "order": "asc", "secondary": {"field": "created_at", "order": "desc"}},
+  "allowed_stages": ["$match", "$sort", "$project", "$limit", "$count", "$group"],
+  "collections_allowed": ["incidents"],
+  "access": {
+    "default": "allow"
+  }
+}

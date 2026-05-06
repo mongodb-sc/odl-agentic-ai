@@ -1,0 +1,35 @@
+{
+  "type": "entity",
+  "id": "terminal",
+  "name": "Terminal",
+  "description": "A point-of-sale device (EDC/POS) installed at a store. Generates transactions and emits device telemetry events every minute.",
+  "tags": ["terminal", "pos", "device", "edc", "card reader", "mesin", "point of sale"],
+  "database": "samplestore",
+  "collection": "terminals",
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique terminal identifier", "filter_ops": ["$eq", "$in", "$nin"]},
+    {"field": "store_id", "type": "objectId", "ref": "store._id", "description": "Parent store", "filter_ops": ["$eq", "$in"]},
+    {"field": "store_name", "type": "string", "denormalized": true, "description": "Store name for fast reads", "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "store_region", "type": "string", "denormalized": true, "description": "Store region for fast reads", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "label", "type": "string", "description": "Per-store terminal label (e.g. T-01)", "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "model", "type": "string", "enum": ["Verifone VX520", "Ingenico Move5000", "PAX A920", "Clover Flex", "Square Terminal"], "description": "Hardware model", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "firmware_version", "type": "string", "description": "Current firmware version (semver-like)", "filter_ops": ["$eq", "$in", "$ne", "$regex"]},
+    {"field": "status", "type": "string", "enum": ["online", "offline", "degraded", "maintenance"], "description": "Current operational status", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "last_heartbeat", "type": "datetime", "description": "Timestamp of most recent heartbeat received", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]},
+    {"field": "installed_at", "type": "datetime", "description": "When the terminal was physically installed", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]},
+    {"field": "created_at", "type": "datetime", "description": "Record creation timestamp", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]}
+  ],
+  "measures": [],
+  "relationships": [
+    {"target": "store", "local_key": "store_id", "foreign_key": "_id", "cardinality": "N:1"},
+    {"target": "transaction", "local_key": "_id", "foreign_key": "terminal_id", "cardinality": "1:N"},
+    {"target": "device_event", "local_key": "_id", "foreign_key": "terminal_id", "cardinality": "1:N"},
+    {"target": "incident", "local_key": "_id", "foreign_key": "affected_terminal_ids", "cardinality": "N:N", "join_type": "array_contains"},
+    {"target": "deployment", "local_key": "_id", "foreign_key": "target_terminal_ids", "cardinality": "N:N", "join_type": "array_contains"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "Terminal metadata is readable by any authenticated user"
+  }
+}

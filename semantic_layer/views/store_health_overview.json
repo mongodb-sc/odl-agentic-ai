@@ -1,0 +1,42 @@
+{
+  "type": "view",
+  "id": "store_health_overview",
+  "name": "Store Health Overview",
+  "description": "Shows the current health status of all stores by taking the latest health_snapshot per store. Answers questions about which stores are healthy, degraded, or critical right now.",
+  "tags": ["health", "overview", "stores", "status", "monitoring", "unhealthy", "critical", "degraded"],
+  "sample_questions": [
+    "Which stores are unhealthy right now?",
+    "Show me all critical stores",
+    "How many stores are degraded?",
+    "Which stores are having problem right now?",
+    "Give me a health overview",
+    "Any stores in trouble?",
+    "Store health summary",
+    "How many stores in critical status?"
+  ],
+  "entity": "health_snapshot",
+  "operations": ["overview", "count_by_status", "filter_unhealthy", "filter_by_region", "filter_by_status"],
+  "dimensions_allowed": ["store_id", "store_name", "region", "health_status", "timestamp"],
+  "measures_allowed": [
+    "terminals_total",
+    "terminals_online",
+    "terminals_degraded",
+    "terminals_offline",
+    "avg_transaction_success_rate",
+    "avg_response_time_ms"
+  ],
+  "filters": {
+    "allowed": ["health_status", "region", "store_name"]
+  },
+  "time_constraints": {
+    "strategy": "latest_per_group",
+    "group_by": "store_id",
+    "description": "Always takes the most recent snapshot per store"
+  },
+  "limits": {"default": 50, "max": 100},
+  "allowed_stages": ["$sort", "$group", "$match", "$project", "$limit", "$count"],
+  "collections_allowed": ["health_snapshots"],
+  "access": {
+    "default": "allow"
+  }
+}

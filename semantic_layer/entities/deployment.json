@@ -1,0 +1,58 @@
+{
+  "type": "entity",
+  "id": "deployment",
+  "name": "Deployment",
+  "description": "A versioned rollout (firmware update, config push, app update, or security patch) targeting a set of terminals across one or more stores. Tracks per-terminal rollout status.",
+  "tags": ["deployment", "rollout", "release", "firmware", "update", "patch", "config_push"],
+  "database": "samplestore",
+  "collection": "deployments",
+  "time_field": "started_at",
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique deployment ID", "filter_ops": ["$eq", "$in"]},
+    {"field": "deployment_type", "type": "string", "enum": ["firmware_update", "config_push", "app_update", "security_patch"], "description": "What kind of change is being rolled out", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "rollout_strategy", "type": "string", "enum": ["canary", "regional", "full"], "description": "How the rollout is staged", "filter_ops": ["$eq", "$in", "$ne"]},
+    {"field": "version", "type": "string", "description": "Version being deployed (e.g. v4.2.10)", "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "description", "type": "string", "description": "Human-readable deployment description", "filter_ops": ["$regex"]},
+    {"field": "target_store_ids", "type": "array<objectId>", "ref": "store._id", "description": "Stores targeted by this deployment", "filter_ops": ["$in", "$all", "$size"]},
+    {"field": "target_terminal_ids", "type": "array<objectId>", "ref": "terminal._id", "description": "Terminals targeted by this deployment", "filter_ops": ["$in", "$all", "$size"]},
+    {"field": "rollout_status", "type": "array<object>", "description": "Per-terminal status: [{terminal_id, status (success|failed|pending|rolling_back), completed_at}]", "filter_ops": []},
+    {"field": "started_at", "type": "datetime", "description": "When the deployment started", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]},
+    {"field": "completed_at", "type": "datetime", "nullable": true, "description": "When the deployment finished (null if still in progress)", "filter_ops": ["$gte", "$lte", "$gt", "$lt", "$eq"]},
+    {"field": "created_by", "type": "string", "description": "Email of the operator who initiated the deployment", "filter_ops": ["$eq"]}
+  ],
+  "measures": [
+    {
+      "id": "count",
+      "type": "number",
+      "description": "Number of deployments",
+      "aggregations": ["count"]
+    },
+    {
+      "id": "target_terminal_count",
+      "type": "number",
+      "description": "How many terminals are targeted",
+      "formula": {"expression": "size(target_terminal_ids)"}
+    },
+    {
+      "id": "success_count",
+      "type": "number",
+      "description": "Terminals that completed successfully",
+      "formula": {"expression": "count(rollout_status[status='success'])"}
+    },
+    {
+      "id": "failure_count",
+      "type": "number",
+      "description": "Terminals that failed",
+      "formula": {"expression": "count(rollout_status[status='failed'])"}
+    }
+  ],
+  "relationships": [
+    {"target": "store", "local_key": "target_store_ids", "foreign_key": "_id", "cardinality": "N:N", "join_type": "array_lookup"},
+    {"target": "terminal", "local_key": "target_terminal_ids", "foreign_key": "_id", "cardinality": "N:N", "join_type": "array_lookup"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": ["created_by"],
+    "restricted_fields_reason": "Email PII; visible only to ops-admin role"
+  }
+}

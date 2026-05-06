@@ -1,0 +1,37 @@
+{
+  "type": "entity",
+  "id": "store",
+  "name": "Store",
+  "description": "A physical SampleStore retail location. The top-level organizational unit that contains terminals and generates transactions.",
+  "tags": ["store", "outlet", "branch", "location", "toko", "site", "retail"],
+  "database": "samplestore",
+  "collection": "stores",
+  "dimensions": [
+    {"field": "_id", "type": "objectId", "description": "Unique store identifier", "filter_ops": ["$eq", "$in", "$nin"]},
+    {"field": "name", "type": "string", "description": "Human-readable store name (e.g. SampleStore Bandung)", "searchable": true, "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "store_type", "type": "string", "enum": ["flagship", "mall_kiosk", "street_front", "airport", "warehouse_outlet"], "description": "Physical format of the store", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "region", "type": "string", "enum": ["jabodetabek", "jawa-barat", "jawa-tengah", "jawa-timur", "bali-nusra", "sumatera", "kalimantan", "sulawesi"], "description": "Geographic region", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "city", "type": "string", "description": "City where the store is located", "searchable": true, "filter_ops": ["$eq", "$in", "$regex"]},
+    {"field": "address", "type": "object", "description": "Full address: {street, city, province, postal_code, country}", "filter_ops": []},
+    {"field": "timezone", "type": "string", "description": "IANA timezone (e.g. Asia/Jakarta)", "filter_ops": ["$eq"]},
+    {"field": "operating_hours.open", "type": "string", "description": "Opening time HH:MM", "filter_ops": ["$eq"]},
+    {"field": "operating_hours.close", "type": "string", "description": "Closing time HH:MM", "filter_ops": ["$eq"]},
+    {"field": "tier", "type": "string", "enum": ["platinum", "gold", "silver", "bronze"], "description": "Service tier that drives SLA expectations", "filter_ops": ["$eq", "$in", "$ne", "$nin"]},
+    {"field": "opened_at", "type": "datetime", "description": "When the store first opened", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]},
+    {"field": "created_at", "type": "datetime", "description": "Record creation timestamp", "filter_ops": ["$gte", "$lte", "$gt", "$lt"]}
+  ],
+  "measures": [],
+  "relationships": [
+    {"target": "terminal", "local_key": "_id", "foreign_key": "store_id", "cardinality": "1:N"},
+    {"target": "transaction", "local_key": "_id", "foreign_key": "store_id", "cardinality": "1:N"},
+    {"target": "health_snapshot", "local_key": "_id", "foreign_key": "store_id", "cardinality": "1:N"},
+    {"target": "device_event", "local_key": "_id", "foreign_key": "store_id", "cardinality": "1:N"},
+    {"target": "incident", "local_key": "_id", "foreign_key": "affected_store_ids", "cardinality": "N:N", "join_type": "array_contains"},
+    {"target": "deployment", "local_key": "_id", "foreign_key": "target_store_ids", "cardinality": "N:N", "join_type": "array_contains"}
+  ],
+  "access": {
+    "default": "allow",
+    "restricted_fields": [],
+    "notes": "All store metadata is readable by any authenticated user"
+  }
+}

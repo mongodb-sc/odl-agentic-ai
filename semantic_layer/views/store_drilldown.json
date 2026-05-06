@@ -1,0 +1,42 @@
+{
+  "type": "view",
+  "id": "store_drilldown",
+  "name": "Store Drilldown",
+  "description": "Comprehensive view of a single store: current health, recent health trend, terminal statuses, recent transactions, and open incidents. Requires identifying a specific store.",
+  "tags": ["store", "drilldown", "detail", "comprehensive", "overview", "condition"],
+  "sample_questions": [
+    "How is SampleStore Bandung doing?",
+    "Give me a full picture of the Surabaya outlet",
+    "Drill into SampleStore Jakarta Selatan",
+    "How is the condition in SampleStore Medan?",
+    "What's happening at the Denpasar store?",
+    "Store detail for Makassar"
+  ],
+  "entity": "store",
+  "operations": ["full_drilldown"],
+  "dimensions_allowed": ["name", "store_type", "region", "city", "tier"],
+  "measures_allowed": [],
+  "filters": {
+    "allowed": ["name", "city", "region", "_id"],
+    "required": [{"any_of": ["name", "city", "_id"]}]
+  },
+  "time_constraints": {
+    "strategy": "window",
+    "default_window": "PT1H",
+    "max_window": "PT48H"
+  },
+  "limits": {"default": 1, "max": 1},
+  "composite_queries": [
+    {"step": "find_store", "collection": "stores", "description": "Resolve store by name/city/id"},
+    {"step": "latest_health", "collection": "health_snapshots", "description": "Most recent health snapshot for this store"},
+    {"step": "health_history", "collection": "health_snapshots", "description": "Last 30 health snapshots for trend"},
+    {"step": "terminal_statuses", "collection": "terminals", "description": "All terminals at this store with current status"},
+    {"step": "recent_transactions", "collection": "transactions", "description": "Last 10 transactions at this store"},
+    {"step": "open_incidents", "collection": "incidents", "description": "Open incidents affecting this store"}
+  ],
+  "allowed_stages": ["$match", "$sort", "$project", "$limit", "$lookup", "$group"],
+  "collections_allowed": ["stores", "health_snapshots", "terminals", "transactions", "incidents"],
+  "access": {
+    "default": "allow"
+  }
+}

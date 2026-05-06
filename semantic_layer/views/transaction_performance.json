@@ -1,0 +1,39 @@
+{
+  "type": "view",
+  "id": "transaction_performance",
+  "name": "Transaction Performance",
+  "description": "Analyzes transaction success/decline rates, volumes, and amounts. Can be scoped by store, region, terminal, payment method, or status. Always requires a time window.",
+  "tags": ["transaction", "performance", "decline_rate", "success_rate", "payment", "volume", "failure", "timeout", "approved"],
+  "sample_questions": [
+    "What is the decline rate in Jakarta in the last 30 minutes?",
+    "Are payments failing more than usual?",
+    "Transaction success rate by payment method",
+    "How many transactions went through in the last hour?",
+    "Show me timeout transactions at SampleStore Bandung",
+    "Berapa tingkat kegagalan transaksi?",
+    "Revenue in the last 24 hours",
+    "Which payment method has the highest failure rate?",
+    "Total transactions today"
+  ],
+  "entity": "transaction",
+  "operations": ["summary", "breakdown_by_status", "breakdown_by_method", "breakdown_by_store", "top_failing", "timeline", "total_volume"],
+  "dimensions_allowed": ["store_id", "store_name", "store_region", "terminal_id", "terminal_model", "payment_method", "status", "timestamp"],
+  "measures_allowed": ["count", "amount", "success_rate", "decline_rate"],
+  "filters": {
+    "allowed": ["store_id", "store_name", "store_region", "terminal_id", "terminal_model", "payment_method", "status"]
+  },
+  "time_constraints": {
+    "strategy": "window",
+    "default_window": "PT15M",
+    "max_window": "P7D",
+    "required": true
+  },
+  "limits": {"default": 50, "max": 500},
+  "allowed_stages": ["$match", "$group", "$sort", "$project", "$limit", "$count", "$bucket", "$addFields"],
+  "collections_allowed": ["transactions"],
+  "access": {
+    "default": "allow",
+    "restricted_fields": ["reference_id"],
+    "restricted_fields_roles": ["compliance", "admin"]
+  }
+}
