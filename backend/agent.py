@@ -33,6 +33,7 @@ from backend.config import (
     LLM_MODEL,
     LLM_MODEL_LIGHT,
     get_db,
+    get_checkpointer,
 )
 from backend.validator import validate_planner_output
 
@@ -671,7 +672,9 @@ def build_agent():
     graph.add_conditional_edges("validator", route_after_validator, ["executor", "__end__"])
     graph.add_edge("executor", END)
 
-    return graph.compile()
+    # Compile with MongoDB checkpointer for persistent short-term memory
+    checkpointer = get_checkpointer()
+    return graph.compile(checkpointer=checkpointer)
 
 
 # Singleton

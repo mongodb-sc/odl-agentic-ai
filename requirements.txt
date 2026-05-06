@@ -5,5 +5,6 @@ pandas>=2.0
 faker>=24.0
 voyageai>=0.3
 langgraph>=0.2
+langgraph-checkpoint-mongodb>=0.3
 langchain-anthropic>=0.3
 langchain-core>=0.3

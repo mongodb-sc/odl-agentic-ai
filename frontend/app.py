@@ -8,6 +8,7 @@ Layout:
 
 import logging
 import sys
+import uuid
 from pathlib import Path
 
 # Ensure project root is on path for absolute imports
@@ -36,9 +37,10 @@ from backend.agent import get_agent
 # ---------------------------------------------------------------------------
 
 
-def _invoke_agent(agent, messages):
-    """Invoke the agent and return the final response text."""
-    result = agent.invoke({"messages": messages})
+def _invoke_agent(agent, messages, thread_id: str):
+    """Invoke the agent with a thread_id for checkpointer persistence."""
+    config = {"configurable": {"thread_id": thread_id}}
+    result = agent.invoke({"messages": messages}, config=config)
     # Last message in the state is the agent's final answer
     final_msg = result["messages"][-1]
     return final_msg.content
@@ -71,6 +73,8 @@ with col_chat:
     # Session state for chat history
     if "messages" not in st.session_state:
         st.session_state.messages = []
+    if "thread_id" not in st.session_state:
+        st.session_state.thread_id = str(uuid.uuid4())
 
     # Input at the top
     prompt = st.chat_input("Ask about store health, incidents, transactions...")
@@ -101,7 +105,7 @@ with col_chat:
                             lc_messages.append(AIMessage(content=msg["content"]))
 
                     with st.spinner("Thinking..."):
-                        response = _invoke_agent(agent, lc_messages)
+                        response = _invoke_agent(agent, lc_messages, st.session_state.thread_id)
                     st.markdown(response)
                 except Exception as e:
                     import traceback
@@ -120,11 +124,15 @@ with col_chat:
 
 
 # ===========================================================================
-# RIGHT COLUMN: Live Health Panel
+# RIGHT COLUMN: Live Health Panel (auto-refreshes every 60s)
 # ===========================================================================
 
-with col_health:
+
+@st.fragment(run_every=60)
+def health_panel():
+    """Live health panel fragment — re-runs every 60 seconds without disrupting chat."""
     st.header("📊 Live Health Panel")
+    st.caption("Auto-refreshes every 60 seconds")
 
     # --- Panel 1: Global Health Snapshot ---
     with st.spinner("Loading health data..."):
@@ -221,3 +229,7 @@ with col_health:
             st.info("No recent transactions for this store.")
     else:
         st.warning("No stores found. Run seed_data.py first.")
+
+
+with col_health:
+    health_panel()

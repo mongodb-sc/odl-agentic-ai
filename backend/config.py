@@ -14,6 +14,7 @@ load_dotenv()
 
 MONGODB_URI = os.getenv("MONGODB_URI")
 DATABASE_NAME = os.getenv("DATABASE_NAME", "samplestore")
+CHECKPOINT_DB_NAME = os.getenv("CHECKPOINT_DB_NAME", "samplestore_checkpoints")
 
 # LLM API Gateway (Anthropic-compatible)
 LLM_GW_API_KEY = os.getenv("LLM_GW_API_KEY")
@@ -37,3 +38,14 @@ def get_client() -> MongoClient:
 
 def get_db():
     return get_client()[DATABASE_NAME]
+
+
+def get_checkpointer():
+    """Return a MongoDBSaver checkpointer backed by Atlas.
+
+    Uses the shared client so we don't open extra connections.
+    """
+    from langgraph.checkpoint.mongodb import MongoDBSaver
+
+    client = get_client()
+    return MongoDBSaver(client, db_name=CHECKPOINT_DB_NAME)
