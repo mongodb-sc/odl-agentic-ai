@@ -1,9 +1,9 @@
 """
-SampleStore AI Agent — LangGraph implementation with router + planner.
+SampleStore AI Agent — LangGraph implementation with router + planner + validator.
 
 Graph:
   [START] → router → chat → [END]
-                   → planner → [END]
+                   → planner → validator → [END]
 
 Nodes:
   - router: Lightweight LLM (Haiku) classifies if the user needs live data or not.
@@ -11,6 +11,7 @@ Nodes:
   - planner: Two-step process:
       Step 1 (Haiku): Vector-search registry, pick view, generate query plan.
       Step 2 (Sonnet): Translate query plan into MongoDB pipeline.
+  - validator: Deterministic validation of plan + pipeline against registry contracts.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal, Optional
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import SystemMessage, AIMessage, HumanMessage
@@ -32,6 +33,8 @@ from backend.config import (
     LLM_MODEL_LIGHT,
     get_db,
 )
+from backend.validator import validate_planner_output
+from backend.validator import validate_planner_output
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,33 @@ class RouteDecision(BaseModel):
         )
     )
     reasoning: str = Field(description="One sentence explaining why this route was chosen.")
+
+
+class QueryPlanFilter(BaseModel):
+    """A single filter condition in the query plan."""
+    field: str = Field(description="Field name to filter on (must be in view.filters.allowed)")
+    op: str = Field(description="Operator: eq, ne, gt, gte, lt, lte, in, nin, regex")
+    value: Optional[Any] = Field(default=None, description="Single value for the filter")
+    values: Optional[list[Any]] = Field(default=None, description="List of values (for 'in'/'nin' ops)")
+
+
+class QueryPlan(BaseModel):
+    """Structured query plan output from the planner node."""
+    view: str = Field(description="View ID from the semantic registry")
+    operation: str = Field(description="One of the view's declared operations")
+    time_preset: Optional[str] = Field(
+        default=None,
+        description=(
+            "Time preset: last_5m, last_15m, last_30m, last_1h, last_2h, "
+            "last_4h, last_12h, last_24h, last_48h, last_7d, last_30d"
+        ),
+    )
+    dimensions: list[str] = Field(default_factory=list, description="Fields to group/dimension by")
+    measures: list[str] = Field(default_factory=list, description="Measures to compute")
+    filters: list[QueryPlanFilter] = Field(default_factory=list, description="Filter conditions")
+    sort_field: Optional[str] = Field(default=None, description="Field to sort by")
+    sort_order: Optional[Literal["asc", "desc"]] = Field(default=None, description="Sort direction")
+    limit: int = Field(default=50, description="Max rows to return")
 
 
 # ---------------------------------------------------------------------------
@@ -124,50 +154,26 @@ You will receive:
 1. The user's question
 2. Matching views from the semantic registry
 
-Your ONLY job: select the best view and produce a query plan. Do NOT generate \
-any MongoDB pipeline — that will be done in a separate step.
-
-Output ONLY valid JSON:
-{
-  "view": "<view_id>",
-  "operation": "<one of the view's operations>",
-  "time": {"preset": "<time_preset>"},
-  "dimensions": ["<field1>", "<field2>"],
-  "measures": ["<measure_id1>", "<measure_id2>"],
-  "filters": {"<field>": "<value or {$op: value}>"},
-  "sort": {"field": "<field>", "order": "asc|desc"},
-  "limit": <number>
-}
+Your ONLY job: select the best view and produce a structured query plan. \
+Do NOT generate any MongoDB pipeline — that will be done in a separate step.
 
 Rules:
 - "view" MUST be one of the view IDs provided.
 - "operation" MUST be one of the view's declared operations.
 - "dimensions" MUST only use values from dimensions_allowed.
 - "measures" MUST only use values from measures_allowed.
-- "filters" keys MUST only use fields from filters.allowed.
-- "time" is required if time_constraints.required is true.
+- "filters" field/op MUST only use fields from filters.allowed.
+- "time_preset" is required if time_constraints.required is true.
 - "limit" must not exceed limits.max.
-- Omit optional fields if not needed.
 - Stick to ONE view only.
-
-Time presets: last_5m, last_15m, last_30m, last_1h, last_2h, last_4h, last_12h, last_24h, last_48h, last_7d, last_30d"""
+- For filter ops, use: eq, ne, gt, gte, lt, lte, in, nin, regex.
+- Use "value" for single-value ops (eq, ne, gt, etc.) and "values" for list ops (in, nin)."""
 
 PIPELINE_GEN_SYSTEM_PROMPT = """\
 You are a MongoDB pipeline generator.
 
 You receive a query plan and the view definition. Translate the query plan into \
-a valid MongoDB aggregate pipeline.
-
-Output ONLY valid JSON:
-
-For single-collection views:
-{"database": "samplestore", "collection": "<collection>", "stages": [...]}
-
-For composite views (with composite_queries in the view):
-[
-  {"database": "samplestore", "collection": "<col1>", "stages": [...]},
-  {"database": "samplestore", "collection": "<col2>", "stages": [...]}
-]
+a valid MongoDB aggregate pipeline by calling the emit_pipeline tool.
 
 Rules:
 - Use valid MongoDB aggregation syntax. All stage names and operators must be $-prefixed.
@@ -178,7 +184,47 @@ Rules:
 - For time presets, compute actual UTC datetime from current time provided.
 - Filter early ($match before $group when possible).
 - For computed measures (success_rate, decline_rate), use $group + $project \
-  with $cond and $divide."""
+  with $cond and $divide.
+- database is always "samplestore"."""
+
+# Tool definition for forced pipeline output
+EMIT_PIPELINE_TOOL = {
+  "name": "emit_pipeline",
+  "description": "Emit the generated MongoDB aggregation pipeline(s).",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "pipelines": {
+        "type": "array",
+        "minItems": 1,
+        "description": "One or more pipelines to execute. Single-collection views use one entry; composite views use multiple.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "database": {
+              "type": "string",
+              "enum": ["samplestore"]
+            },
+            "collection": {
+              "type": "string"
+            },
+            "stages": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "required": ["database", "collection", "stages"],
+          "additionalProperties": False
+        }
+      }
+    },
+    "required": ["pipelines"],
+    "additionalProperties": False
+  }
+}
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +308,7 @@ def chat_node(state: MessagesState) -> dict:
 
 
 def planner_node(state: MessagesState) -> dict:
-    """Two-step planner: (1) generate query plan, (2) generate pipeline."""
+    """Two-step planner: (1) structured query plan, (2) generate pipeline."""
     # Get the original user question
     user_messages = [m for m in state["messages"] if isinstance(m, HumanMessage)]
     if not user_messages:
@@ -284,9 +330,10 @@ def planner_node(state: MessagesState) -> dict:
     views_context = json.dumps(matching_views, indent=2, default=str)
 
     # -------------------------------------------------------------------------
-    # Step 1: Generate query plan (light LLM)
+    # Step 1: Generate query plan (light LLM + structured output)
     # -------------------------------------------------------------------------
-    plan_response = llm_light.invoke([
+    structured_planner = llm_light.with_structured_output(QueryPlan)
+    query_plan: QueryPlan = structured_planner.invoke([
         SystemMessage(content=QUERY_PLAN_SYSTEM_PROMPT),
         HumanMessage(content=(
             f"Current time (UTC): {now_utc}\n\n"
@@ -295,32 +342,47 @@ def planner_node(state: MessagesState) -> dict:
         )),
     ])
 
-    query_plan_raw = plan_response.content
-    logger.info(f"Query plan generated: {query_plan_raw[:200]}...")
+    query_plan_dict = query_plan.model_dump(exclude_none=True)
+    query_plan_json = json.dumps(query_plan_dict, indent=2)
+    logger.info(f"Query plan generated (structured): {query_plan_json[:200]}...")
 
     # -------------------------------------------------------------------------
-    # Step 2: Generate pipeline (main LLM)
+    # Step 2: Generate pipeline (main LLM — forced tool call)
     # -------------------------------------------------------------------------
-    # Find the selected view to pass as context for pipeline generation
-    selected_view_context = views_context  # Pass all matching views; LLM will use the one from plan
+    # Find the selected view definition to pass as context
+    selected_view = next(
+        (v for v in matching_views if v.get("id") == query_plan.view),
+        matching_views[0],
+    )
+    selected_view_context = json.dumps(selected_view, indent=2, default=str)
 
-    pipeline_response = llm_main.invoke([
+    pipeline_response = llm_main.bind_tools(
+        [EMIT_PIPELINE_TOOL],
+        tool_choice={"type": "tool", "name": "emit_pipeline"},
+    ).invoke([
         SystemMessage(content=PIPELINE_GEN_SYSTEM_PROMPT),
         HumanMessage(content=(
             f"Current time (UTC): {now_utc}\n\n"
-            f"Query plan:\n{query_plan_raw}\n\n"
-            f"View definitions:\n{selected_view_context}"
+            f"Query plan:\n{query_plan_json}\n\n"
+            f"View definition:\n{selected_view_context}"
         )),
     ])
 
-    pipeline_raw = pipeline_response.content
-    logger.info(f"Pipeline generated: {pipeline_raw[:200]}...")
+    # Extract tool call args — guaranteed to be structured
+    tool_calls = pipeline_response.tool_calls
+    if tool_calls:
+        pipelines = tool_calls[0]["args"].get("pipelines", [])
+    else:
+        # Fallback: shouldn't happen with forced tool choice, but be safe
+        pipelines = []
+        logger.warning("Pipeline generation did not produce a tool call")
+
+    logger.info(f"Pipeline generated via tool call: {len(pipelines)} pipeline(s)")
 
     # -------------------------------------------------------------------------
     # Combine into final output
     # -------------------------------------------------------------------------
-    # Try to parse both and combine
-    combined = _combine_plan_and_pipeline(query_plan_raw, pipeline_raw)
+    combined = _combine_plan_and_pipeline(query_plan_dict, pipelines)
 
     return {"messages": [AIMessage(
         content=combined,
@@ -328,24 +390,41 @@ def planner_node(state: MessagesState) -> dict:
     )]}
 
 
-def _combine_plan_and_pipeline(plan_raw: str, pipeline_raw: str) -> str:
-    """Combine query plan and pipeline into a single JSON output."""
-    try:
-        plan = json.loads(plan_raw.strip().strip("`").removeprefix("json").strip())
-    except json.JSONDecodeError:
-        plan = {"_raw": plan_raw}
+def _combine_plan_and_pipeline(plan: dict, pipelines: list[dict]) -> str:
+    """Combine query plan dict and structured pipelines into a single JSON output."""
+    # Convert filters from list format to dict format for validator compatibility
+    filters_dict = {}
+    for f in plan.get("filters", []):
+        op = f.get("op", "eq")
+        val = f.get("values") if f.get("values") else f.get("value")
+        if op == "eq":
+            filters_dict[f["field"]] = val
+        else:
+            filters_dict[f["field"]] = {f"${op}": val}
 
-    try:
-        pipeline = json.loads(pipeline_raw.strip().strip("`").removeprefix("json").strip())
-    except json.JSONDecodeError:
-        pipeline = {"_raw": pipeline_raw}
+    # Reshape plan to match validator's expected format
+    validator_plan = {
+        "view": plan.get("view"),
+        "operation": plan.get("operation"),
+        "dimensions": plan.get("dimensions", []),
+        "measures": plan.get("measures", []),
+        "filters": filters_dict,
+        "limit": plan.get("limit", 50),
+    }
+    if plan.get("time_preset"):
+        validator_plan["time"] = {"preset": plan["time_preset"]}
+    if plan.get("sort_field"):
+        validator_plan["sort"] = {
+            "field": plan["sort_field"],
+            "order": plan.get("sort_order", "desc"),
+        }
 
-    result = {"query_plan": plan}
+    result = {"query_plan": validator_plan}
 
-    if isinstance(pipeline, list):
-        result["pipelines"] = pipeline
+    if len(pipelines) == 1:
+        result["pipeline"] = pipelines[0]
     else:
-        result["pipeline"] = pipeline
+        result["pipelines"] = pipelines
 
     return json.dumps(result, indent=2, default=str)
 
@@ -360,6 +439,48 @@ def route_after_router(state: MessagesState) -> Literal["chat", "planner"]:
     return "chat"
 
 
+def validator_node(state: MessagesState) -> dict:
+    """Validate the planner's output against semantic registry contracts."""
+    planner_output = None
+    for msg in reversed(state["messages"]):
+        if msg.additional_kwargs.get("_type") == "query_plan":
+            planner_output = msg.content
+            break
+
+    if not planner_output:
+        return {"messages": [AIMessage(
+            content="No query plan found to validate.",
+            additional_kwargs={"_type": "validation_result", "_valid": False},
+        )]}
+
+    # Load registry data
+    db = get_db()
+    registry_views = list(db["semantic_registry"].find({"type": "view"}, {"embedding": 0}))
+    registry_entities = list(db["semantic_registry"].find({"type": "entity"}, {"embedding": 0}))
+
+    # Validate
+    validation_result, parsed = validate_planner_output(
+        planner_output, registry_views, registry_entities
+    )
+
+    if validation_result.valid:
+        logger.info("Validation passed")
+        return {"messages": [AIMessage(
+            content=json.dumps({"validation": "passed", "plan": parsed}, default=str),
+            additional_kwargs={"_type": "validation_result", "_valid": True},
+        )]}
+    else:
+        logger.warning(f"Validation failed: {validation_result.violations}")
+        return {"messages": [AIMessage(
+            content=json.dumps({
+                "validation": "failed",
+                "violations": validation_result.violations,
+                "original_plan": parsed,
+            }, default=str),
+            additional_kwargs={"_type": "validation_result", "_valid": False},
+        )]}
+
+
 # ---------------------------------------------------------------------------
 # Graph
 # ---------------------------------------------------------------------------
@@ -372,12 +493,14 @@ def build_agent():
     graph.add_node("router", router_node)
     graph.add_node("chat", chat_node)
     graph.add_node("planner", planner_node)
+    graph.add_node("validator", validator_node)
 
     # Edges
     graph.add_edge(START, "router")
     graph.add_conditional_edges("router", route_after_router, ["chat", "planner"])
     graph.add_edge("chat", END)
-    graph.add_edge("planner", END)
+    graph.add_edge("planner", "validator")
+    graph.add_edge("validator", END)
 
     return graph.compile()
 
