@@ -1,23 +1,24 @@
 """
-SampleStore AI Agent — LangGraph implementation with router + planner + validator.
+SampleStore AI Agent — LangGraph implementation.
 
 Graph:
   [START] → router → chat → [END]
-                   → planner → validator → [END]
+                   → planner → validator → executor → [END]
+                                        ↘ [END] (if validation fails)
 
 Nodes:
-  - router: Lightweight LLM (Haiku) classifies if the user needs live data or not.
-  - chat: Conversational node for general questions, greetings, explanations.
-  - planner: Two-step process:
-      Step 1 (Haiku): Vector-search registry, pick view, generate query plan.
-      Step 2 (Sonnet): Translate query plan into MongoDB pipeline.
-  - validator: Deterministic validation of plan + pipeline against registry contracts.
+  - router: Lightweight LLM classifies if the user needs live data or not.
+  - chat: Conversational node for general questions.
+  - planner: Two-step — (1) structured query plan, (2) pipeline via forced tool call.
+  - validator: Deterministic safety/contract checks.
+  - executor: PyMongo explain (+ Haiku safety check) → aggregate → Sonnet synthesis (streamed).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -33,7 +34,6 @@ from backend.config import (
     LLM_MODEL_LIGHT,
     get_db,
 )
-from backend.validator import validate_planner_output
 from backend.validator import validate_planner_output
 
 logger = logging.getLogger(__name__)
@@ -172,58 +172,86 @@ Rules:
 PIPELINE_GEN_SYSTEM_PROMPT = """\
 You are a MongoDB pipeline generator.
 
-You receive a query plan and the view definition. Translate the query plan into \
-a valid MongoDB aggregate pipeline by calling the emit_pipeline tool.
+You receive a query plan, the view definition, and entity schemas for the relevant \
+collections. Translate the query plan into a valid MongoDB aggregate pipeline by \
+calling the emit_pipeline tool.
 
 Rules:
+- CRITICAL: Use ONLY the exact field names from the entity schemas provided. \
+  Do NOT guess or invent field names. For example, if the entity says "health_status" \
+  do not use "status"; if it says "region" do not use "store_region".
 - Use valid MongoDB aggregation syntax. All stage names and operators must be $-prefixed.
 - Only use stages from the view's allowed_stages.
 - Only query collections from collections_allowed.
 - Always include a $limit stage.
 - For "latest_per_group" strategy: $sort timestamp desc → $group with $first.
-- For time presets, compute actual UTC datetime from current time provided.
+- CRITICAL — time_preset handling: If the query plan has a "time_preset" field, you MUST \
+  add a $match stage that filters on "timestamp" (or the relevant time field) using $gte \
+  with the computed UTC datetime. Compute it from the current time provided. Examples:
+  - "last_1h" → timestamp >= (now - 1 hour)
+  - "last_24h" → timestamp >= (now - 24 hours)
+  - "last_7d" → timestamp >= (now - 7 days)
+  Use ISODate format strings like "2026-05-06T21:15:00Z". This $match MUST appear \
+  as one of the first stages in the pipeline.
 - Filter early ($match before $group when possible).
 - For computed measures (success_rate, decline_rate), use $group + $project \
   with $cond and $divide.
 - database is always "samplestore"."""
 
+SYNTHESIZER_SYSTEM_PROMPT = """\
+You are the SampleStore operations agent. You just queried the operational database \
+and received raw results. Your job: summarize the data into a clear, actionable answer \
+for the operations team.
+
+Rules:
+- Be concise and factual.
+- Use bullet points or short tables for multiple items.
+- Highlight critical/degraded items first.
+- If results are empty, say so clearly and suggest what might be wrong.
+- Include relevant numbers (counts, percentages, amounts).
+- Don't explain the query — just present the findings."""
+
+EXPLAIN_CHECK_SYSTEM_PROMPT = """\
+You are a MongoDB query plan reviewer. You will receive the output of an explain() call.
+
+Your job: determine if this query plan is safe and efficient to execute.
+
+Flag as UNSAFE if:
+- The winning plan shows COLLSCAN (full collection scan with no index)
+- There are any errors in the explain output
+
+Otherwise, respond with exactly: SAFE
+
+Important: If the explain output shows an IXSCAN (index scan) or any indexed plan, that is SAFE.
+Do NOT flag queries as unsafe just because they examine many documents — only flag COLLSCAN.
+Respond with ONLY the word "SAFE" or a brief 1-sentence explanation if unsafe."""
+
 # Tool definition for forced pipeline output
 EMIT_PIPELINE_TOOL = {
-  "name": "emit_pipeline",
-  "description": "Emit the generated MongoDB aggregation pipeline(s).",
-  "input_schema": {
-    "type": "object",
-    "properties": {
-      "pipelines": {
-        "type": "array",
-        "minItems": 1,
-        "description": "One or more pipelines to execute. Single-collection views use one entry; composite views use multiple.",
-        "items": {
-          "type": "object",
-          "properties": {
-            "database": {
-              "type": "string",
-              "enum": ["samplestore"]
-            },
-            "collection": {
-              "type": "string"
-            },
-            "stages": {
-              "type": "array",
-              "minItems": 1,
-              "items": {
-                "type": "object"
-              }
+    "name": "emit_pipeline",
+    "description": "Emit the generated MongoDB aggregation pipeline(s).",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "pipelines": {
+                "type": "array",
+                "description": "One or more pipelines to execute.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "database": {"type": "string"},
+                        "collection": {"type": "string"},
+                        "stages": {
+                            "type": "array",
+                            "items": {"type": "object"},
+                        },
+                    },
+                    "required": ["database", "collection", "stages"],
+                },
             }
-          },
-          "required": ["database", "collection", "stages"],
-          "additionalProperties": False
-        }
-      }
+        },
+        "required": ["pipelines"],
     },
-    "required": ["pipelines"],
-    "additionalProperties": False
-  }
 }
 
 
@@ -265,11 +293,38 @@ def search_semantic_registry(query: str, top_k: int = 3) -> list[dict]:
 def _get_query_embedding(text: str) -> list[float]:
     """Generate embedding for a query string using Voyage AI."""
     import voyageai
-    import os
 
     vo = voyageai.Client(api_key=os.getenv("VOYAGE_API_KEY"))
     result = vo.embed([text], model="voyage-4-large", input_type="query")
     return result.embeddings[0]
+
+
+def _convert_iso_dates(obj: Any) -> Any:
+    """Recursively walk a pipeline structure and convert ISO 8601 date strings to datetime objects.
+
+    This is needed because the LLM outputs JSON (strings), but MongoDB needs
+    actual datetime objects for time comparisons to work.
+    """
+    import re
+
+    ISO_PATTERN = re.compile(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$"
+    )
+
+    if isinstance(obj, str):
+        if ISO_PATTERN.match(obj):
+            try:
+                # Handle Z suffix
+                cleaned = obj.replace("Z", "+00:00")
+                return datetime.fromisoformat(cleaned)
+            except ValueError:
+                return obj
+        return obj
+    elif isinstance(obj, dict):
+        return {k: _convert_iso_dates(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [_convert_iso_dates(item) for item in obj]
+    return obj
 
 
 # ---------------------------------------------------------------------------
@@ -308,8 +363,7 @@ def chat_node(state: MessagesState) -> dict:
 
 
 def planner_node(state: MessagesState) -> dict:
-    """Two-step planner: (1) structured query plan, (2) generate pipeline."""
-    # Get the original user question
+    """Two-step planner: (1) structured query plan, (2) pipeline via forced tool call."""
     user_messages = [m for m in state["messages"] if isinstance(m, HumanMessage)]
     if not user_messages:
         return {"messages": [AIMessage(content="I couldn't find a question to plan for.")]}
@@ -329,9 +383,7 @@ def planner_node(state: MessagesState) -> dict:
 
     views_context = json.dumps(matching_views, indent=2, default=str)
 
-    # -------------------------------------------------------------------------
-    # Step 1: Generate query plan (light LLM + structured output)
-    # -------------------------------------------------------------------------
+    # Step 1: Generate query plan (structured output)
     structured_planner = llm_light.with_structured_output(QueryPlan)
     query_plan: QueryPlan = structured_planner.invoke([
         SystemMessage(content=QUERY_PLAN_SYSTEM_PROMPT),
@@ -344,17 +396,23 @@ def planner_node(state: MessagesState) -> dict:
 
     query_plan_dict = query_plan.model_dump(exclude_none=True)
     query_plan_json = json.dumps(query_plan_dict, indent=2)
-    logger.info(f"Query plan generated (structured): {query_plan_json[:200]}...")
+    logger.info(f"Query plan: {query_plan_json}")
 
-    # -------------------------------------------------------------------------
-    # Step 2: Generate pipeline (main LLM — forced tool call)
-    # -------------------------------------------------------------------------
-    # Find the selected view definition to pass as context
+    # Step 2: Generate pipeline (forced tool call)
     selected_view = next(
         (v for v in matching_views if v.get("id") == query_plan.view),
         matching_views[0],
     )
     selected_view_context = json.dumps(selected_view, indent=2, default=str)
+
+    # Fetch entity definitions for collections referenced by the view
+    collections = selected_view.get("collections_allowed", [])
+    db = get_db()
+    entities = list(db["semantic_registry"].find(
+        {"type": "entity", "collection": {"$in": collections}},
+        {"embedding": 0, "_source_file": 0, "loaded_at": 0},
+    ))
+    entities_context = json.dumps(entities, indent=2, default=str) if entities else "None"
 
     pipeline_response = llm_main.bind_tools(
         [EMIT_PIPELINE_TOOL],
@@ -364,24 +422,21 @@ def planner_node(state: MessagesState) -> dict:
         HumanMessage(content=(
             f"Current time (UTC): {now_utc}\n\n"
             f"Query plan:\n{query_plan_json}\n\n"
-            f"View definition:\n{selected_view_context}"
+            f"View definition:\n{selected_view_context}\n\n"
+            f"Entity schemas (exact field names for each collection):\n{entities_context}"
         )),
     ])
 
-    # Extract tool call args — guaranteed to be structured
     tool_calls = pipeline_response.tool_calls
-    if tool_calls:
-        pipelines = tool_calls[0]["args"].get("pipelines", [])
-    else:
-        # Fallback: shouldn't happen with forced tool choice, but be safe
-        pipelines = []
-        logger.warning("Pipeline generation did not produce a tool call")
+    pipelines = tool_calls[0]["args"].get("pipelines", []) if tool_calls else []
 
-    logger.info(f"Pipeline generated via tool call: {len(pipelines)} pipeline(s)")
+    if not pipelines:
+        logger.warning("Pipeline generation produced no pipelines")
 
-    # -------------------------------------------------------------------------
-    # Combine into final output
-    # -------------------------------------------------------------------------
+    logger.info(f"Pipeline generated: {len(pipelines)} pipeline(s)")
+    logger.info(f"Pipelines: {json.dumps(pipelines, indent=2, default=str)}")
+
+    # Combine into validator-compatible format
     combined = _combine_plan_and_pipeline(query_plan_dict, pipelines)
 
     return {"messages": [AIMessage(
@@ -391,8 +446,7 @@ def planner_node(state: MessagesState) -> dict:
 
 
 def _combine_plan_and_pipeline(plan: dict, pipelines: list[dict]) -> str:
-    """Combine query plan dict and structured pipelines into a single JSON output."""
-    # Convert filters from list format to dict format for validator compatibility
+    """Combine query plan dict and structured pipelines into validator-compatible JSON."""
     filters_dict = {}
     for f in plan.get("filters", []):
         op = f.get("op", "eq")
@@ -402,7 +456,6 @@ def _combine_plan_and_pipeline(plan: dict, pipelines: list[dict]) -> str:
         else:
             filters_dict[f["field"]] = {f"${op}": val}
 
-    # Reshape plan to match validator's expected format
     validator_plan = {
         "view": plan.get("view"),
         "operation": plan.get("operation"),
@@ -420,7 +473,6 @@ def _combine_plan_and_pipeline(plan: dict, pipelines: list[dict]) -> str:
         }
 
     result = {"query_plan": validator_plan}
-
     if len(pipelines) == 1:
         result["pipeline"] = pipelines[0]
     else:
@@ -429,18 +481,8 @@ def _combine_plan_and_pipeline(plan: dict, pipelines: list[dict]) -> str:
     return json.dumps(result, indent=2, default=str)
 
 
-def route_after_router(state: MessagesState) -> Literal["chat", "planner"]:
-    """Conditional edge: read the router's decision and branch."""
-    last_message = state["messages"][-1]
-    route = last_message.additional_kwargs.get("_route", "chat")
-
-    if route == "plan":
-        return "planner"
-    return "chat"
-
-
 def validator_node(state: MessagesState) -> dict:
-    """Validate the planner's output against semantic registry contracts."""
+    """Deterministic validation of plan + pipeline against registry contracts."""
     planner_output = None
     for msg in reversed(state["messages"]):
         if msg.additional_kwargs.get("_type") == "query_plan":
@@ -453,12 +495,10 @@ def validator_node(state: MessagesState) -> dict:
             additional_kwargs={"_type": "validation_result", "_valid": False},
         )]}
 
-    # Load registry data
     db = get_db()
     registry_views = list(db["semantic_registry"].find({"type": "view"}, {"embedding": 0}))
     registry_entities = list(db["semantic_registry"].find({"type": "entity"}, {"embedding": 0}))
 
-    # Validate
     validation_result, parsed = validate_planner_output(
         planner_output, registry_views, registry_entities
     )
@@ -475,10 +515,137 @@ def validator_node(state: MessagesState) -> dict:
             content=json.dumps({
                 "validation": "failed",
                 "violations": validation_result.violations,
-                "original_plan": parsed,
             }, default=str),
             additional_kwargs={"_type": "validation_result", "_valid": False},
         )]}
+
+
+def executor_node(state: MessagesState) -> dict:
+    """Execute validated pipelines: explain (+ Haiku check) → aggregate → synthesize.
+
+    Returns the final synthesized answer as a streaming-compatible message.
+    The actual streaming happens at the frontend layer via LangGraph's stream mode.
+    """
+    # Find the validation result
+    validation_msg = None
+    for msg in reversed(state["messages"]):
+        if msg.additional_kwargs.get("_type") == "validation_result":
+            validation_msg = msg
+            break
+
+    if not validation_msg or not validation_msg.additional_kwargs.get("_valid"):
+        try:
+            val_data = json.loads(validation_msg.content) if validation_msg else {}
+        except json.JSONDecodeError:
+            val_data = {}
+        violations = val_data.get("violations", ["Unknown validation error"])
+        return {"messages": [AIMessage(
+            content="I couldn't execute that query — validation failed:\n"
+                    + "\n".join(f"• {v}" for v in violations),
+        )]}
+
+    # Extract pipelines from validated plan
+    val_data = json.loads(validation_msg.content)
+    parsed_plan = val_data.get("plan", {})
+    pipelines = parsed_plan.get("pipelines", [])
+    if not pipelines and "pipeline" in parsed_plan:
+        pipelines = [parsed_plan["pipeline"]]
+
+    if not pipelines:
+        return {"messages": [AIMessage(content="No pipelines to execute.")]}
+
+    # Get original user question for synthesis
+    user_messages = [m for m in state["messages"] if isinstance(m, HumanMessage)]
+    user_question = user_messages[-1].content if user_messages else ""
+
+    db = get_db()
+
+    # Execute each pipeline
+    all_results = []
+    for i, pipeline in enumerate(pipelines):
+        collection = pipeline.get("collection", "")
+        stages = pipeline.get("stages", [])
+
+        if not collection or not stages:
+            all_results.append({"collection": collection, "error": "Empty pipeline"})
+            continue
+
+        # Convert ISO date strings to datetime objects for proper MongoDB comparison
+        stages = _convert_iso_dates(stages)
+
+        coll = db[collection]
+
+        # Step 1: Explain — check query plan via database command
+        try:
+            explain_output = db.command(
+                "aggregate", collection, pipeline=stages, explain=True
+            )
+            explain_json = json.dumps(explain_output, indent=2, default=str)
+            logger.info(f"Explain OK for pipeline[{i}] on {collection} ({len(explain_json)} chars)")
+        except Exception as e:
+            logger.error(f"Explain failed for pipeline[{i}]: {e}")
+            return {"messages": [AIMessage(
+                content=f"Query syntax error on `{collection}`: {str(e)}",
+            )]}
+
+        # Step 2: Haiku reviews explain output
+        explain_check = llm_light.invoke([
+            SystemMessage(content=EXPLAIN_CHECK_SYSTEM_PROMPT),
+            HumanMessage(content=f"Explain output:\n{explain_json[:4000]}"),
+        ])
+        check_response = explain_check.content.strip()
+
+        if not check_response.startswith("SAFE"):
+            logger.warning(f"Explain check failed for pipeline[{i}]: {check_response}")
+            return {"messages": [AIMessage(
+                content=f"Query plan issue on `{collection}`: {check_response}",
+            )]}
+
+        logger.info(f"Haiku check passed for pipeline[{i}] on {collection}")
+
+        # Step 3: Aggregate — run the actual query
+        try:
+            cursor = coll.aggregate(stages)
+            docs = list(cursor)
+            all_results.append({"collection": collection, "data": docs})
+            logger.info(f"Aggregate OK for pipeline[{i}] on {collection}: {len(docs)} docs")
+        except Exception as e:
+            logger.error(f"Aggregate failed for pipeline[{i}]: {e}")
+            all_results.append({"collection": collection, "error": str(e)})
+
+    # Synthesize results (this will be streamed at the frontend layer)
+    results_json = json.dumps(all_results, indent=2, default=str)
+    response = llm_main.invoke([
+        SystemMessage(content=SYNTHESIZER_SYSTEM_PROMPT),
+        HumanMessage(content=(
+            f"User question: {user_question}\n\n"
+            f"Query results:\n{results_json}"
+        )),
+    ])
+
+    return {"messages": [response]}
+
+
+# ---------------------------------------------------------------------------
+# Routing logic
+# ---------------------------------------------------------------------------
+
+
+def route_after_router(state: MessagesState) -> Literal["chat", "planner"]:
+    """Conditional edge: read the router's decision and branch."""
+    last_message = state["messages"][-1]
+    route = last_message.additional_kwargs.get("_route", "chat")
+    return "planner" if route == "plan" else "chat"
+
+
+def route_after_validator(state: MessagesState) -> Literal["executor", "__end__"]:
+    """If validation passed → executor. If failed → end (error already in messages)."""
+    for msg in reversed(state["messages"]):
+        if msg.additional_kwargs.get("_type") == "validation_result":
+            if msg.additional_kwargs.get("_valid"):
+                return "executor"
+            return "__end__"
+    return "__end__"
 
 
 # ---------------------------------------------------------------------------
@@ -489,23 +656,25 @@ def validator_node(state: MessagesState) -> dict:
 def build_agent():
     graph = StateGraph(MessagesState)
 
-    # Add nodes
+    # Nodes
     graph.add_node("router", router_node)
     graph.add_node("chat", chat_node)
     graph.add_node("planner", planner_node)
     graph.add_node("validator", validator_node)
+    graph.add_node("executor", executor_node)
 
     # Edges
     graph.add_edge(START, "router")
     graph.add_conditional_edges("router", route_after_router, ["chat", "planner"])
     graph.add_edge("chat", END)
     graph.add_edge("planner", "validator")
-    graph.add_edge("validator", END)
+    graph.add_conditional_edges("validator", route_after_validator, ["executor", "__end__"])
+    graph.add_edge("executor", END)
 
     return graph.compile()
 
 
-# Singleton — compiled once, reused across Streamlit reruns
+# Singleton
 _agent = None
 
 

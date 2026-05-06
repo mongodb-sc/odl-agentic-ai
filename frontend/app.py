@@ -6,11 +6,19 @@ Layout:
   Right column: Live Health Panel (reads directly from ODL)
 """
 
+import logging
 import sys
 from pathlib import Path
 
 # Ensure project root is on path for absolute imports
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Configure logging so agent logs show in terminal
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    stream=sys.stderr,
+)
 
 import streamlit as st
 import pandas as pd
@@ -22,6 +30,18 @@ from backend.dashboard_data import (
     get_recent_transactions,
 )
 from backend.agent import get_agent
+
+# ---------------------------------------------------------------------------
+# Agent invocation helper
+# ---------------------------------------------------------------------------
+
+
+def _invoke_agent(agent, messages):
+    """Invoke the agent and return the final response text."""
+    result = agent.invoke({"messages": messages})
+    # Last message in the state is the agent's final answer
+    final_msg = result["messages"][-1]
+    return final_msg.content
 
 # ---------------------------------------------------------------------------
 # Page config
@@ -70,23 +90,24 @@ with col_chat:
                 st.markdown(prompt)
 
             with st.chat_message("assistant"):
-                with st.spinner("Thinking..."):
-                    try:
-                        agent = get_agent()
-                        from langchain_core.messages import HumanMessage, AIMessage
-                        lc_messages = []
-                        for msg in st.session_state.messages:
-                            if msg["role"] == "user":
-                                lc_messages.append(HumanMessage(content=msg["content"]))
-                            elif msg["role"] == "assistant":
-                                lc_messages.append(AIMessage(content=msg["content"]))
+                try:
+                    agent = get_agent()
+                    from langchain_core.messages import HumanMessage, AIMessage
+                    lc_messages = []
+                    for msg in st.session_state.messages:
+                        if msg["role"] == "user":
+                            lc_messages.append(HumanMessage(content=msg["content"]))
+                        elif msg["role"] == "assistant":
+                            lc_messages.append(AIMessage(content=msg["content"]))
 
-                        result = agent.invoke({"messages": lc_messages})
-                        response = result["messages"][-1].content
-                    except Exception as e:
-                        response = f"Agent error: {e}"
-
-                st.markdown(response)
+                    with st.spinner("Thinking..."):
+                        response = _invoke_agent(agent, lc_messages)
+                    st.markdown(response)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    response = f"Agent error: {e}"
+                    st.markdown(response)
 
         st.session_state.messages.append({"role": "assistant", "content": response})
 
